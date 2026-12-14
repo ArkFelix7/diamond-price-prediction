@@ -424,6 +424,93 @@ def cv_stack(Z: np.ndarray, y: np.ndarray, folds) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- figures
+
+INK, GREY, ACCENT = "#141414", "#6E6E6E", "#E4472B"
+
+
+def _plt():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    plt.rcParams.update(
+        {
+            "font.family": "Arial",
+            "font.size": 9,
+            "text.color": INK,
+            "axes.labelcolor": INK,
+            "axes.edgecolor": GREY,
+            "xtick.color": INK,
+            "ytick.color": INK,
+            "figure.facecolor": "white",
+            "axes.facecolor": "white",
+            "savefig.facecolor": "white",
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "savefig.dpi": 200,
+        }
+    )
+    return plt
+
+
+def plot_magic(magic, path):
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(6.2, 3.2))
+    xs = np.arange(len(magic))
+    w = 0.36
+    below = [r["median_ppc_below"] for r in magic]
+    above = [r["median_ppc_above"] for r in magic]
+    ax.bar(xs - w / 2, below, w, color=GREY, label="just below (t-0.05 to t-0.01 ct)")
+    ax.bar(xs + w / 2, above, w, color=ACCENT, label="at or just above (t to t+0.04 ct)")
+    for i, r in enumerate(magic):
+        ax.text(xs[i] + w / 2, above[i], f"{r['jump_pct']:+.0f}%", ha="center", va="bottom", fontsize=8, color=INK)
+    ax.set_xticks(xs, [f"{r['threshold']:.1f} ct" for r in magic])
+    ax.set_ylabel("Median price per carat ($)")
+    ax.set_title("Round-weight premium (training rows)", loc="left", fontsize=10, color=INK)
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def plot_comparison(test_res, cv_res, best, path):
+    plt = _plt()
+    names = sorted(test_res, key=lambda k: test_res[k]["rmse"], reverse=True)
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.4), sharey=True)
+    for ax, key, lab, fmt in [(axes[0], "rmse", "Test RMSE ($)", "{:.0f}"), (axes[1], "mape", "Test MAPE (%)", "{:.2f}")]:
+        vals = [test_res[k][key] for k in names]
+        cols = [ACCENT if k == best else (INK if k.startswith("Team") else GREY) for k in names]
+        ax.barh(names, vals, color=cols)
+        for i, v in enumerate(vals):
+            ax.text(v, i, " " + fmt.format(v), va="center", fontsize=7.5, color=INK)
+        lo = min(vals) * 0.9
+        ax.set_xlim(lo, max(vals) * 1.04)
+        tb = test_res["Team boosting ($ target)"][key]
+        ax.axvline(tb, color=INK, lw=0.8, ls="--")
+        ax.set_xlabel(lab)
+    axes[0].tick_params(axis="y", labelsize=7.5)
+    fig.suptitle("Stronger models vs team baselines (black; dashed = team boosting); accent = CV-selected", x=0.01, ha="left", fontsize=9, color=INK)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def plot_importance(imp, best, path):
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(6.2, 3.2))
+    names = list(imp)[::-1]
+    vals = [imp[k]["rmse_increase"] for k in names]
+    ax.barh(names, vals, color=[ACCENT if k == list(imp)[0] else GREY for k in names])
+    ax.set_xscale("symlog", linthresh=10)
+    ax.set_xlabel("Increase in test RMSE when the column is shuffled ($, symlog)")
+    ax.set_title(f"Permutation importance: {best}", loc="left", fontsize=10, color=INK)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -493,12 +580,135 @@ def main():
     }
     log(f"stack bases {bases} weights {stack_info['weights']} -> CV RMSE {cv_res['Stacked ensemble']['cv_rmse']:.1f} MAPE {cv_res['Stacked ensemble']['cv_mape']:.2f}")
 
-    results = {"magic_weights": magic, "feature_study": feats, "chosen_feature_set": {"name": chosen, "groups": groups},
-               "cv": {k: summary(v) for k, v in cv_res.items()},
-               "tuning": {k: {kk: vv for kk, vv in v.items() if kk != "cv"} for k, v in tuned.items()}}
-    results["stack"] = stack_info
-    json.dump(results, open(out / "stronger_models_results.json", "w"), indent=2)
+    # ---- selection, by CV only, locked before any test row is used
+    candidates = [k for k in cv_res if not k.startswith("Team")]
+    ranked = sorted(candidates, key=lambda k: cv_res[k]["cv_rmse"])
+    best = ranked[0]
+    best_single = next(k for k in ranked if k != "Stacked ensemble")
+    selection = {"rule": "lowest mean 5-fold CV RMSE (dollars) on training rows", "ranking": ranked, "final": best, "best_single": best_single}
+    log(f"selected by CV: final={best}, best single={best_single}")
 
+    # ---- refit on all training rows and score every candidate once on test
+    Xte_ord = ordinal(test)
+    y_te = test["price"].to_numpy(float)
+    ylog_tr = np.log(y_tr)
+    params = {k: tuned[k]["best_params"] for k in tuned if "best_params" in tuned[k]}
+
+    def frame_for(name, df):
+        X = engineer(df, groups)
+        return to_catboost_frame(df, X) if name == "CatBoost" else X
+
+    makers_final = {
+        "Boosting, log target (team settings)": lambda: HistGradientBoostingRegressor(**TEAM_HGB),
+        "Forest, log target (team settings)": lambda: RandomForestRegressor(**TEAM_RF),
+        "HGB monotone": lambda: make_hgb_mono(list(X_tr.columns))(params["HGB monotone"])(),
+        "LightGBM": lambda: make_lgbm(params["LightGBM"])(),
+        "XGBoost": lambda: make_xgb(params["XGBoost"])(),
+        "CatBoost": lambda: make_cat(params["CatBoost"])(),
+    }
+    fitted = {}  # name -> (model, smear)
+    for name in log_models:
+        t = time.time()
+        m = makers_final[name]()
+        Xf = frame_for(name, train)
+        m.fit(Xf, ylog_tr)
+        if name.startswith("Forest"):
+            s = float(np.mean(np.exp(ylog_tr - cv_res[name]["oof_log"])))  # out-of-fold residuals
+        else:
+            s = float(np.mean(np.exp(ylog_tr - m.predict(Xf))))  # training residuals
+        fitted[name] = (m, s)
+        log(f"refit {name} smear {s:.4f} ({time.time() - t:.0f}s)")
+
+    def predict_log(name, df):
+        return fitted[name][0].predict(frame_for(name, df))
+
+    def predict_usd(name, df):
+        if name == "Stacked ensemble":
+            Zt = np.column_stack([predict_log(b, df) for b in bases])
+            return np.exp(meta.predict(Zt)) * stack_info["smear"]
+        return np.exp(predict_log(name, df)) * fitted[name][1]
+
+    team_boost = HistGradientBoostingRegressor(**TEAM_HGB).fit(ordinal(train), y_tr)
+    team_rf = RandomForestRegressor(**TEAM_RF).fit(ordinal(train), y_tr)
+    test_pred = {
+        "Team boosting ($ target)": team_boost.predict(Xte_ord),
+        "Team forest ($ target)": team_rf.predict(Xte_ord),
+    }
+    for name in candidates:
+        test_pred[name] = predict_usd(name, test)
+    test_res = {k: {**metrics(y_te, p), "bands": band_mape(y_te, p)} for k, p in test_pred.items()}
+    for k, v in test_res.items():
+        log(f"TEST {k:40s} RMSE {v['rmse']:.1f} MAE {v['mae']:.1f} MAPE {v['mape']:.2f} R2 {v['r2']:.4f}")
+
+    # ---- bootstrap: CIs and paired difference vs team boosting
+    rng = np.random.default_rng(SEED)
+    n = len(y_te)
+    compare = list(dict.fromkeys([best, best_single, "Team boosting ($ target)"]))
+    boot = {k: {"rmse": [], "mape": []} for k in compare}
+    for _ in range(1000):
+        idx = rng.integers(0, n, n)
+        for k in compare:
+            mm = metrics(y_te[idx], test_pred[k][idx])
+            boot[k]["rmse"].append(mm["rmse"])
+            boot[k]["mape"].append(mm["mape"])
+    ci = lambda a: [float(np.percentile(a, 2.5)), float(np.percentile(a, 97.5))]  # noqa: E731
+    bootstrap = {"n_resamples": 1000, "ci": {}, "paired_vs_team_boosting": {}}
+    for k in compare:
+        bootstrap["ci"][k] = {"rmse_95ci": ci(boot[k]["rmse"]), "mape_95ci": ci(boot[k]["mape"])}
+    tb = "Team boosting ($ target)"
+    for k in compare:
+        if k == tb:
+            continue
+        d_r = np.array(boot[k]["rmse"]) - np.array(boot[tb]["rmse"])
+        d_m = np.array(boot[k]["mape"]) - np.array(boot[tb]["mape"])
+        bootstrap["paired_vs_team_boosting"][k] = {
+            "rmse_diff_point": test_res[k]["rmse"] - test_res[tb]["rmse"],
+            "rmse_diff_95ci": ci(d_r),
+            "share_resamples_better_rmse": float(np.mean(d_r < 0)),
+            "mape_diff_point": test_res[k]["mape"] - test_res[tb]["mape"],
+            "mape_diff_95ci": ci(d_m),
+            "share_resamples_better_mape": float(np.mean(d_m < 0)),
+        }
+        log(f"paired {k} - team: RMSE {bootstrap['paired_vs_team_boosting'][k]['rmse_diff_point']:+.1f} CI {ci(d_r)}; MAPE CI {ci(d_m)}")
+
+    # ---- permutation importance of the final model, on the test rows (after scoring, not used for any choice)
+    base_rmse = test_res[best]["rmse"]
+    base_mape = test_res[best]["mape"]
+    prng = np.random.default_rng(SEED)
+    imp = {}
+    for col in ALL_X:
+        dr, dm = [], []
+        for _ in range(5):
+            df = test.copy()
+            df[col] = prng.permutation(df[col].to_numpy())  # derived features are recomputed from the permuted raw column
+            p = predict_usd(best, df)
+            mm = metrics(y_te, p)
+            dr.append(mm["rmse"] - base_rmse)
+            dm.append(mm["mape"] - base_mape)
+        imp[col] = {"rmse_increase": float(np.mean(dr)), "rmse_increase_sd": float(np.std(dr)), "mape_increase": float(np.mean(dm))}
+    imp = dict(sorted(imp.items(), key=lambda kv: -kv[1]["rmse_increase"]))
+    log("importance: " + ", ".join(f"{k} +${v['rmse_increase']:.0f}" for k, v in imp.items()))
+
+    results = {
+        "runtime_note": None,
+        "split": {"n_clean": len(train) + len(test), "n_train": len(train), "n_test": len(test)},
+        "selection": selection,
+        "stack": stack_info,
+        "test": test_res,
+        "bootstrap": bootstrap,
+        "permutation_importance": {"model": best, "data": "test rows, 5 repeats, raw columns permuted and engineered features recomputed", "metric": "increase in test RMSE ($) and MAPE (pts)", "values": imp},
+        "magic_weights": magic,
+        "feature_study": feats,
+        "chosen_feature_set": {"name": chosen, "groups": groups, "columns": list(X_tr.columns)},
+        "cv": {k: summary(v) for k, v in cv_res.items()},
+        "tuning": {k: {kk: vv for kk, vv in v.items() if kk != "cv"} for k, v in tuned.items()},
+    }
+    results["runtime_note"] = f"{time.time() - T0:.0f} s, n_iter={args.n_iter} per library"
+    json.dump(results, open(out / "stronger_models_results.json", "w"), indent=2)
+    plot_magic(magic, out / "magic_weights.png")
+    plot_comparison(test_res, cv_res, best, out / "model_comparison.png")
+    plot_importance(imp, best, out / "permutation_importance.png")
+    log(f"done in {time.time() - T0:.0f}s")
 
 
 if __name__ == "__main__":

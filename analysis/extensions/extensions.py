@@ -22,6 +22,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import joblib
 import numpy as np
 import pandas as pd
 from sklearn.inspection import partial_dependence
@@ -584,6 +585,61 @@ def normalized_conformal(train, test, fit_pos, cal_pos, ranges) -> tuple[dict, t
     return res, (lo, hi)
 
 
+MODEL_LIMIT_MB = 20
+
+
+def fit_buyer_models(train, fit_pos, cal_pos) -> dict:
+    """Item D: models a price calculator could use (no x, y, z).
+
+    Point: log-price boosting on all training rows, Duan smearing from its
+    training residuals. Range: CQR at alpha = 0.10, quantile models on the fit
+    rows, correction E from the calibration rows."""
+    Xb = ordinal_frame(train, BUYER)
+    ly = np.log(train["price"].to_numpy(float))
+    point = HistGradientBoostingRegressor(**BOOST_PARAMS).fit(Xb, ly)
+    smear = float(np.mean(np.exp(ly - point.predict(Xb))))
+    q_lo, q_hi, E, _, _ = cqr(Xb.iloc[fit_pos], ly[fit_pos], Xb.iloc[cal_pos], ly[cal_pos], Xb.iloc[:1], ALPHA)
+    return {"features": BUYER, "cut": CUT, "color": COLOR, "clarity": CLARITY, "alpha": ALPHA,
+            "point": point, "smearing": smear, "q_lo": q_lo, "q_hi": q_hi, "E": E}
+
+
+def quote(bundle: dict, rows: pd.DataFrame) -> pd.DataFrame:
+    """Point estimate and 90% range in dollars for rows with the buyer features."""
+    X = ordinal_frame(rows, bundle["features"])
+    return pd.DataFrame({
+        "point": bundle["smearing"] * np.exp(bundle["point"].predict(X)),
+        "lo": np.exp(bundle["q_lo"].predict(X) - bundle["E"]),
+        "hi": np.exp(bundle["q_hi"].predict(X) + bundle["E"]),
+    })
+
+
+def buyer_ranges(out: Path, train, test, fit_pos, cal_pos) -> dict:
+    bundle = fit_buyer_models(train, fit_pos, cal_pos)
+    q = quote(bundle, test)
+    y_te = test["price"].to_numpy(float)
+    res = {"features": BUYER, "correction_log": bundle["E"], "smearing": bundle["smearing"],
+           "point_metrics": metrics(y_te, q["point"]), **interval_report(y_te, q["lo"], q["hi"])}
+    bands = ", ".join(f"{b} {res['by_band'][b]['coverage']:.3f}" for b in BAND_LABELS)
+    log(f"buyer CQR: coverage {res['overall']['coverage']:.3f} ({bands}), "
+        f"median width {res['overall']['median_width_pct']:.1f}% / ${res['overall']['median_width_usd']:,.0f}")
+
+    # save the models only if they are small enough to commit
+    models_dir = out / "models"
+    models_dir.mkdir(exist_ok=True)
+    path = models_dir / "buyer_cqr.joblib"
+    joblib.dump(bundle, path, compress=3)
+    size_mb = path.stat().st_size / 1e6
+    if size_mb > MODEL_LIMIT_MB:
+        path.unlink()
+        res["saved_models"] = None
+        log(f"buyer models are {size_mb:.1f} MB > {MODEL_LIMIT_MB} MB, not saved")
+    else:
+        res["saved_models"] = str(path)
+        log(f"buyer models saved to {path} ({size_mb:.1f} MB)")
+    res["saved_models_mb"] = round(size_mb, 2)
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -615,6 +671,7 @@ def main() -> None:
         "coverage": {g: {m: [results["coverage_by_group"][g][lev][m] for lev in levels] for m in methods}
                      for g, levels in GROUPINGS.items()},
     }
+    results["buyer_ranges"] = buyer_ranges(out, train, test, fit_pos, cal_pos)
     plot_coverage_by_group(out, results["coverage_by_group"],
                            [("split_conformal", "Fixed band", MUTED), ("cqr", "CQR", GREEN)])
     results["runtime_seconds"] = round(time.time() - T0, 1)

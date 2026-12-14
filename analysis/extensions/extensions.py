@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.inspection import partial_dependence
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.model_selection import train_test_split
 
@@ -288,6 +289,41 @@ def listing_review(test, ranges, pred_point) -> dict:
     return res
 
 
+CARATS = [0.5, 1.0, 1.5, 2.0]
+FIXED = {"cut": "Ideal", "color": "G", "depth": 62.0, "table": 58.0}
+
+
+def clarity_by_carat(train) -> dict:
+    """Task 5: buyer-feature boosting (dollar target), clarity curves at four weights."""
+    Xb = ordinal_frame(train, BUYER)
+    model = HistGradientBoostingRegressor(**BOOST_PARAMS).fit(Xb, train["price"])
+    curves, span = {}, {}
+    for c in CARATS:
+        grid = pd.DataFrame([{"carat": c, **FIXED, "clarity": g} for g in CLARITY])[BUYER]
+        pred = model.predict(ordinal_frame(grid, BUYER))
+        curves[str(c)] = {g: float(v) for g, v in zip(CLARITY, pred)}
+        span[str(c)] = float(pred[-1] - pred[0])
+    res = {"fixed": FIXED, "curves": curves, "span_I1_to_IF": span,
+           "catalog_max_price": int(train["price"].max())}
+
+    # optional: one-way partial dependence on clarity with carat held at each value,
+    # averaging over the training rows' other features (sklearn partial_dependence)
+    pdp = {}
+    for c in CARATS:
+        Xc = Xb.copy()
+        Xc["carat"] = c
+        pd_res = partial_dependence(model, Xc, ["clarity"], kind="average", method="brute",
+                                    custom_values={"clarity": np.arange(len(CLARITY))})
+        vals = pd_res["average"][0]
+        grid_vals = pd_res["grid_values"][0]
+        pdp[str(c)] = {CLARITY[int(g)]: float(v) for g, v in zip(grid_vals, vals)}
+    res["partial_dependence_clarity"] = pdp
+    res["pdp_span_I1_to_IF"] = {c: v["IF"] - v["I1"] for c, v in pdp.items()}
+    log("I1->IF span at Ideal/G/62/58: " + ", ".join(f"{c}ct ${v:,.0f}" for c, v in span.items()))
+    log("PDP I1->IF span: " + ", ".join(f"{c}ct ${v:,.0f}" for c, v in res["pdp_span_I1_to_IF"].items()))
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -307,6 +343,7 @@ def main() -> None:
     results["log_target"], pred_point = log_target_ensembles(train, test, fit_pos, cal_pos, dollar_boost)
     results["ranges"], ranges = price_ranges(train, test, fit_pos, cal_pos, pred_point)
     results["listing_review"] = listing_review(test, ranges, pred_point)
+    results["clarity_by_carat"] = clarity_by_carat(train)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
     log("done")

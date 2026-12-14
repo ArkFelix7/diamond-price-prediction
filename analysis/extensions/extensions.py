@@ -324,7 +324,7 @@ def clarity_by_carat(train) -> dict:
     # averaging over the training rows' other features (sklearn partial_dependence)
     pdp = {}
     for c in CARATS:
-        Xc = Xb.copy()
+        Xc = Xb.astype(float)  # float dtypes avoid sklearn's integer-column PDP warning
         Xc["carat"] = c
         pd_res = partial_dependence(model, Xc, ["clarity"], kind="average", method="brute",
                                     custom_values={"clarity": np.arange(len(CLARITY))})
@@ -497,6 +497,58 @@ def alpha_sweep(train, test, fit_pos, cal_pos, ranges) -> dict:
     return res
 
 
+GROUPINGS = {"carat": CARAT_LABELS, "cut": CUT, "clarity": CLARITY}
+
+
+def coverage_by_group(test, methods: dict) -> dict:
+    """Item B: test coverage by carat bin, cut and clarity for each interval method.
+
+    methods maps a method name to (lo, hi) arrays in dollars."""
+    y = test["price"].to_numpy(float)
+    keys = {
+        "carat": np.asarray(pd.cut(test["carat"], CARAT_BINS, labels=CARAT_LABELS).astype(str)),
+        "cut": test["cut"].to_numpy(),
+        "clarity": test["clarity"].to_numpy(),
+    }
+    res = {}
+    for gname, levels in GROUPINGS.items():
+        res[gname] = {}
+        for lev in levels:
+            m = keys[gname] == lev
+            res[gname][lev] = {"n": int(m.sum())}
+            for name, (lo, hi) in methods.items():
+                res[gname][lev][name] = float(((y[m] >= lo[m]) & (y[m] <= hi[m])).mean())
+        log(f"coverage by {gname}: " + "; ".join(
+            f"{lev} " + "/".join(f"{res[gname][lev][n]:.3f}" for n in methods) for lev in levels))
+    return res
+
+
+def plot_coverage_by_group(out: Path, groups: dict, methods: list[tuple[str, str, str]]) -> None:
+    setup_style()
+    fig, axes = plt.subplots(1, 3, figsize=(6.2, 3.2), sharey=True,
+                             gridspec_kw={"width_ratios": [len(v) for v in GROUPINGS.values()]})
+    w = 0.8 / len(methods)
+    for ax, (gname, levels) in zip(axes, GROUPINGS.items()):
+        x = np.arange(len(levels))
+        for k, (name, label, color) in enumerate(methods):
+            ax.bar(x + (k - (len(methods) - 1) / 2) * w, [groups[gname][lev][name] for lev in levels],
+                   w, color=color, label=label)
+        ax.axhline(0.9, color=RED, ls="--", lw=1)
+        ticks = [lev.replace("(", "").replace("]", "").replace(",", "-") for lev in levels]
+        ax.set_xticks(x, ticks, rotation=60, fontsize=6.5, ha="right", rotation_mode="anchor")
+        ax.set_xlabel(gname.capitalize(), fontsize=8)
+        ax.tick_params(axis="y", labelsize=7)
+    axes[0].set_ylim(0.6, 1.0)
+    axes[0].set_ylabel("Test coverage", fontsize=8)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper right", ncol=len(methods), fontsize=6.5)
+    fig.suptitle("90% range coverage by carat, cut and clarity (dashed: target)", fontsize=9, color=INK,
+                 x=0.02, ha="left")
+    fig.tight_layout()
+    fig.align_xlabels(axes)
+    fig.savefig(out / "coverage_by_group.png")
+    plt.close(fig)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -519,6 +571,15 @@ def main() -> None:
     results["clarity_by_carat"] = clarity_by_carat(train)
     make_figures(out, results, test, ranges, pred_point)
     results["alpha_sweep"] = alpha_sweep(train, test, fit_pos, cal_pos, ranges)
+    methods = {"split_conformal": (ranges["lo_split"], ranges["hi_split"]), "cqr": (ranges["lo"], ranges["hi"])}
+    results["coverage_by_group"] = coverage_by_group(test, methods)
+    results["plot_data"]["coverage_by_group"] = {
+        "groups": GROUPINGS, "target": 0.9,
+        "coverage": {g: {m: [results["coverage_by_group"][g][lev][m] for lev in levels] for m in methods}
+                     for g, levels in GROUPINGS.items()},
+    }
+    plot_coverage_by_group(out, results["coverage_by_group"],
+                           [("split_conformal", "Fixed band", MUTED), ("cqr", "CQR", GREEN)])
     results["runtime_seconds"] = round(time.time() - T0, 1)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))

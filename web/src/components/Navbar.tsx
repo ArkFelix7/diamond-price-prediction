@@ -7,6 +7,7 @@ const links = [
   { href: "#data", label: "Data" },
   { href: "#results", label: "Results" },
   { href: "#estimate", label: "Price a stone" },
+  { href: "#ranges", label: "Ranges" },
   { href: "#limits", label: "Limits" },
 ];
 

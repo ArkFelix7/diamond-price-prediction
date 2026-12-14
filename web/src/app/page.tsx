@@ -6,6 +6,7 @@ import Method from "@/components/Method";
 import Results from "@/components/Results";
 import GradeEffects from "@/components/GradeEffects";
 import Calculator from "@/components/Calculator";
+import Ranges from "@/components/Ranges";
 import Limits from "@/components/Limits";
 import Footer from "@/components/Footer";
 
@@ -21,6 +22,7 @@ export default function Home() {
         <Results />
         <GradeEffects />
         <Calculator />
+        <Ranges />
         <Limits />
       </main>
       <Footer />

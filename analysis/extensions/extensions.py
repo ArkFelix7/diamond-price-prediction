@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 from sklearn.inspection import partial_dependence
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, train_test_split
 
 SEED = 559
 CUT = ["Fair", "Good", "Very Good", "Premium", "Ideal"]
@@ -549,6 +549,41 @@ def plot_coverage_by_group(out: Path, groups: dict, methods: list[tuple[str, str
     plt.close(fig)
 
 
+SIGMA_EPS = 1e-3  # floor on the predicted log-residual scale
+
+
+def normalized_conformal(train, test, fit_pos, cal_pos, ranges) -> tuple[dict, tuple]:
+    """Item C: normalized (locally weighted) split conformal on log price.
+
+    A second boosting model predicts |log residual| from the features. Its
+    training targets are out-of-fold residuals (5-fold on the fit rows), so
+    it learns honest error sizes. Score = |r| / max(sigma_hat, eps); the range
+    is exp(pred +/- q * sigma_hat)."""
+    Xtr, Xte = ordinal_frame(train, ALL_X), ordinal_frame(test, ALL_X)
+    ly_tr = np.log(train["price"].to_numpy(float))
+    y_te = test["price"].to_numpy(float)
+    X_fit, ly_fit = Xtr.iloc[fit_pos], ly_tr[fit_pos]
+    X_cal, ly_cal = Xtr.iloc[cal_pos], ly_tr[cal_pos]
+
+    oof = np.empty(len(fit_pos))
+    for k_tr, k_va in KFold(n_splits=5, shuffle=True, random_state=SEED).split(X_fit):
+        m = HistGradientBoostingRegressor(**BOOST_PARAMS).fit(X_fit.iloc[k_tr], ly_fit[k_tr])
+        oof[k_va] = ly_fit[k_va] - m.predict(X_fit.iloc[k_va])
+    sigma_model = HistGradientBoostingRegressor(**BOOST_PARAMS).fit(X_fit, np.abs(oof))
+
+    mean_model = ranges["mean_model"]  # boosting on log price, fit rows (as in Task 3a)
+    sig_cal = np.maximum(sigma_model.predict(X_cal), SIGMA_EPS)
+    q = conformal_quantile(np.abs(ly_cal - mean_model.predict(X_cal)) / sig_cal)
+    sig_te = np.maximum(sigma_model.predict(Xte), SIGMA_EPS)
+    lo, hi = np.exp(ranges["p_te_log"] - q * sig_te), np.exp(ranges["p_te_log"] + q * sig_te)
+    res = {"q": q, "eps": SIGMA_EPS, "median_sigma_test": float(np.median(sig_te)),
+           "oof_mean_abs_resid": float(np.mean(np.abs(oof))), **interval_report(y_te, lo, hi)}
+    bands = ", ".join(f"{b} {res['by_band'][b]['coverage']:.3f}" for b in BAND_LABELS)
+    log(f"normalized conformal: q {q:.3f}, coverage {res['overall']['coverage']:.3f} ({bands})")
+    log("normalized width % by band: " + ", ".join(f"{b} {res['by_band'][b]['median_width_pct']:.1f}" for b in BAND_LABELS))
+    return res, (lo, hi)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -571,7 +606,9 @@ def main() -> None:
     results["clarity_by_carat"] = clarity_by_carat(train)
     make_figures(out, results, test, ranges, pred_point)
     results["alpha_sweep"] = alpha_sweep(train, test, fit_pos, cal_pos, ranges)
-    methods = {"split_conformal": (ranges["lo_split"], ranges["hi_split"]), "cqr": (ranges["lo"], ranges["hi"])}
+    results["ranges"]["normalized_conformal"], norm_lohi = normalized_conformal(train, test, fit_pos, cal_pos, ranges)
+    methods = {"split_conformal": (ranges["lo_split"], ranges["hi_split"]), "cqr": (ranges["lo"], ranges["hi"]),
+               "normalized_conformal": norm_lohi}
     results["coverage_by_group"] = coverage_by_group(test, methods)
     results["plot_data"]["coverage_by_group"] = {
         "groups": GROUPINGS, "target": 0.9,

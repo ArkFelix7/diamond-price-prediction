@@ -276,6 +276,115 @@ def feature_study(train: pd.DataFrame, y: np.ndarray, folds) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------- candidate models
+
+
+def monotone_cst(cols) -> list[int]:
+    """+1 for carat (and log carat), color and clarity; cut and everything else unconstrained."""
+    up = {"carat", "log_carat", "color", "clarity"}
+    return [1 if c in up else 0 for c in cols]
+
+
+def to_catboost_frame(train: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
+    Xc = X.copy()
+    for g in GRADES:
+        Xc[g] = train[g].astype(str).to_numpy()
+    return Xc
+
+
+def make_hgb_mono(cols):
+    cst = monotone_cst(cols)
+
+    def make(p):
+        return lambda: HistGradientBoostingRegressor(random_state=SEED, monotonic_cst=cst, early_stopping=False, **p)
+
+    return make
+
+
+def make_lgbm(p):
+    import lightgbm as lgb
+
+    return lambda: lgb.LGBMRegressor(random_state=SEED, n_jobs=-1, verbose=-1, subsample_freq=1, **p)
+
+
+def make_xgb(p):
+    import xgboost as xgb
+
+    return lambda: xgb.XGBRegressor(random_state=SEED, n_jobs=-1, tree_method="hist", **p)
+
+
+def make_cat(p):
+    from catboost import CatBoostRegressor
+
+    return lambda: CatBoostRegressor(random_seed=SEED, verbose=0, thread_count=-1, cat_features=GRADES, **p)
+
+
+def spaces(rng_seed=SEED) -> dict:
+    from scipy.stats import loguniform, randint, uniform
+
+    return {
+        "HGB monotone": {
+            "learning_rate": loguniform(0.03, 0.15),
+            "max_iter": randint(300, 1201),
+            "max_leaf_nodes": [15, 31, 63, 127],
+            "max_depth": [None, 6, 8, 10],
+            "min_samples_leaf": [10, 20, 40],
+            "l2_regularization": [0.0, 0.1, 1.0],
+        },
+        "LightGBM": {
+            "n_estimators": randint(300, 1501),
+            "learning_rate": loguniform(0.02, 0.1),
+            "num_leaves": [15, 31, 63, 127],
+            "min_child_samples": [10, 20, 40],
+            "subsample": uniform(0.7, 0.3),
+            "colsample_bytree": uniform(0.6, 0.4),
+            "reg_lambda": [0.0, 1.0, 5.0],
+        },
+        "XGBoost": {
+            "n_estimators": randint(300, 1501),
+            "learning_rate": loguniform(0.02, 0.1),
+            "max_depth": [4, 6, 8, 10],
+            "min_child_weight": [1, 3, 10],
+            "subsample": uniform(0.7, 0.3),
+            "colsample_bytree": uniform(0.6, 0.4),
+            "reg_lambda": [0.0, 1.0, 5.0],
+        },
+        "CatBoost": {
+            "iterations": randint(400, 1201),
+            "learning_rate": loguniform(0.04, 0.15),
+            "depth": [4, 6, 8],
+            "l2_leaf_reg": [1.0, 3.0, 10.0],
+        },
+    }
+
+
+def clean_params(p: dict) -> dict:
+    out = {}
+    for k, v in p.items():
+        if isinstance(v, (np.integer,)):
+            v = int(v)
+        elif isinstance(v, (np.floating, float)):
+            v = float(v)
+        out[k] = v
+    return out
+
+
+def random_search(name, maker, space, X, y, folds, n_iter):
+    from sklearn.model_selection import ParameterSampler
+
+    trials = []
+    best = None
+    for i, p in enumerate(ParameterSampler(space, n_iter=n_iter, random_state=SEED)):
+        p = clean_params(p)
+        t = time.time()
+        r = cv_log_model(maker(p), X, y, folds)
+        trials.append({"params": p, "cv_rmse": r["cv_rmse"], "cv_mape": r["cv_mape"], "sec": time.time() - t})
+        log(f"{name} {i + 1}/{n_iter} RMSE {r['cv_rmse']:.1f} MAPE {r['cv_mape']:.2f} ({time.time() - t:.0f}s) {p}")
+        if best is None or r["cv_rmse"] < best[1]["cv_rmse"]:
+            best = (p, r)
+    return {"best_params": best[0], "cv": best[1], "trials": trials}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -297,7 +406,44 @@ def main():
     for r in magic:
         log(f"magic {r['below_range']} vs {r['above_range']}: ${r['median_ppc_below']:.0f} -> ${r['median_ppc_above']:.0f} per ct ({r['jump_pct']:+.1f}%)")
     feats = feature_study(train, y_tr, folds)
-    json.dump({"magic_weights": magic, "feature_study": feats}, open(out / "stronger_models_results.json", "w"), indent=2)
+    # feature set chosen by HGB CV RMSE only
+    chosen = min(feats, key=lambda k: feats[k]["hgb_cv_rmse"])
+    groups = feats[chosen]["groups"]
+    log(f"chosen feature set: {chosen} {groups}")
+    X_tr = engineer(train, groups)
+    Xc_tr = to_catboost_frame(train, X_tr)
+
+    # team baselines, CV on the same folds (dollar target, team settings)
+    cv_res = {}
+    cv_res["Team boosting ($ target)"] = cv_dollar_model(lambda: HistGradientBoostingRegressor(**TEAM_HGB), ordinal(train), y_tr, folds)
+    cv_res["Team forest ($ target)"] = cv_dollar_model(lambda: RandomForestRegressor(**TEAM_RF), ordinal(train), y_tr, folds)
+    cv_res["Boosting, log target (team settings)"] = cv_log_model(lambda: HistGradientBoostingRegressor(**TEAM_HGB), X_tr, y_tr, folds)
+    cv_res["Forest, log target (team settings)"] = cv_log_model(
+        lambda: RandomForestRegressor(oob_score=True, **TEAM_RF), X_tr, y_tr, folds, smear="oob"
+    )
+    for k in list(cv_res):
+        log(f"CV {k}: RMSE {cv_res[k]['cv_rmse']:.1f} MAPE {cv_res[k]['cv_mape']:.2f}")
+
+    sp = spaces()
+    makers = {
+        "HGB monotone": (make_hgb_mono(list(X_tr.columns)), X_tr),
+        "LightGBM": (make_lgbm, X_tr),
+        "XGBoost": (make_xgb, X_tr),
+        "CatBoost": (make_cat, Xc_tr),
+    }
+    tuned = {}
+    for name, (maker, X) in makers.items():
+        try:
+            tuned[name] = random_search(name, maker, sp[name], X, y_tr, folds, args.n_iter)
+            cv_res[name] = tuned[name]["cv"]
+        except ImportError as e:  # library not available on this machine
+            log(f"skip {name}: {e}")
+            tuned[name] = {"skipped": str(e)}
+
+    results = {"magic_weights": magic, "feature_study": feats, "chosen_feature_set": {"name": chosen, "groups": groups},
+               "cv": {k: summary(v) for k, v in cv_res.items()},
+               "tuning": {k: {kk: vv for kk, vv in v.items() if kk != "cv"} for k, v in tuned.items()}}
+    json.dump(results, open(out / "stronger_models_results.json", "w"), indent=2)
 
 
 

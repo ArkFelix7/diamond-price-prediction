@@ -1,5 +1,7 @@
 """Price-range extensions to the team's diamond price study.
 
+Author: Aarya Shah
+
 Single entry point:
 
     python analysis/extensions/extensions.py --csv analysis/diamonds.csv --out analysis/extensions/out
@@ -16,6 +18,10 @@ import json
 import time
 from pathlib import Path
 
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.inspection import partial_dependence
@@ -324,6 +330,137 @@ def clarity_by_carat(train) -> dict:
     return res
 
 
+PAPER, INK, GOLD, GREEN, MUTED, RED = "#f4f0e8", "#1c1915", "#8c6239", "#1f4d3a", "#8a8175", "#8c3b2a"
+CURVE_COLORS = [MUTED, GOLD, GREEN, INK]
+
+
+def setup_style() -> None:
+    plt.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["DejaVu Serif", "Times New Roman", "Times"],
+        "figure.facecolor": PAPER,
+        "axes.facecolor": PAPER,
+        "savefig.facecolor": PAPER,
+        "savefig.dpi": 200,
+        "axes.edgecolor": "#d9d0c4",
+        "axes.labelcolor": INK,
+        "axes.titlecolor": INK,
+        "text.color": INK,
+        "xtick.color": INK,
+        "ytick.color": INK,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "font.size": 9,
+        "legend.frameon": False,
+    })
+
+
+def plot_coverage(ax, ranges: dict, groups=BAND_LABELS, key="by_band", xlabel="Listed price band ($)") -> None:
+    x = np.arange(len(groups))
+    w = 0.38
+    for off, name, label, color in ((-w / 2, "split_conformal", "Fixed band", MUTED), (w / 2, "cqr", "CQR", GREEN)):
+        cov = [ranges[name][key][g]["coverage"] for g in groups]
+        ax.bar(x + off, cov, w, color=color, label=label)
+    ax.axhline(0.9, color=RED, ls="--", lw=1, label="90% target")
+    ax.set_xticks(x, groups)
+    ax.set_ylim(0.8, 1.0)
+    ax.set_ylabel("Test coverage")
+    ax.set_xlabel(xlabel)
+    ax.legend(fontsize=7, loc="upper right", ncol=3)
+
+
+def plot_clarity(ax, clar: dict) -> None:
+    for c, color in zip(CARATS, CURVE_COLORS):
+        vals = [clar["curves"][str(c)][g] for g in CLARITY]
+        ax.plot(range(len(CLARITY)), vals, marker="o", ms=3, lw=1.6, color=color, label=f"{c} ct")
+        ax.text(len(CLARITY) - 0.8, vals[-1], f"{c} ct", color=color, fontsize=7, va="center")
+    ax.hlines(clar["catalog_max_price"], -0.4, len(CLARITY) - 1, color=RED, ls=":", lw=1)
+    ax.text(0, clar["catalog_max_price"] * 1.01, f"catalog max ${clar['catalog_max_price']:,}",
+            color=RED, fontsize=7, va="bottom")
+    ax.set_xticks(range(len(CLARITY)), CLARITY)
+    ax.set_xlabel("Clarity (worst to best)")
+    ax.set_ylabel("Fitted price ($)")
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"${v/1000:g}k"))
+    ax.set_ylim(0, clar["catalog_max_price"] * 1.12)
+    ax.set_xlim(-0.4, len(CLARITY) - 0.1)
+
+
+def make_figures(out: Path, results: dict, test, ranges, pred_point) -> None:
+    setup_style()
+    rng_res, clar = results["ranges"], results["clarity_by_carat"]
+    # raw numbers behind each figure, so the slides can redraw them in their own style
+    results["plot_data"] = {
+        "coverage_by_band": {
+            "bands": BAND_LABELS,
+            "target": 0.9,
+            "split_conformal": [rng_res["split_conformal"]["by_band"][b]["coverage"] for b in BAND_LABELS],
+            "cqr": [rng_res["cqr"]["by_band"][b]["coverage"] for b in BAND_LABELS],
+        },
+        "clarity_by_carat": {
+            "clarity": CLARITY,
+            "fixed": FIXED,
+            "catalog_max_price": clar["catalog_max_price"],
+            "fitted": {str(c): [clar["curves"][str(c)][g] for g in CLARITY] for c in CARATS},
+        },
+    }
+
+    fig, ax = plt.subplots(figsize=(6.2, 3.2))
+    plot_coverage(ax, rng_res)
+    ax.set_title("90% ranges: fixed band vs CQR, by listed price", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out / "coverage_by_band.png")
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(6.2, 3.2))
+    plot_clarity(ax, clar)
+    ax.set_title("Clarity is worth more on bigger stones (Ideal, G, depth 62, table 58)", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out / "clarity_by_carat.png")
+    plt.close(fig)
+
+    rng = np.random.default_rng(SEED)
+    pick = rng.choice(len(test), 40, replace=False)
+    pick = pick[np.argsort(pred_point[pick])]
+    y = test["price"].to_numpy(float)[pick]
+    lo, hi = ranges["lo"][pick], ranges["hi"][pick]
+    outside = (y < lo) | (y > hi)
+    xs = np.arange(len(pick))
+    results["plot_data"]["ranges_example"] = [
+        {"test_row": int(i), "carat": float(test["carat"].iloc[i]), "fitted": float(pred_point[i]),
+         "lo": float(a), "hi": float(b), "listed": float(p), "outside": bool(o)}
+        for i, a, b, p, o in zip(pick, lo, hi, y, outside)
+    ]
+    fig, ax = plt.subplots(figsize=(6.2, 3.2))
+    ax.vlines(xs, lo, hi, color=GOLD, lw=2.2, alpha=0.75, label="CQR 90% range")
+    ax.scatter(xs[~outside], y[~outside], s=12, color=GREEN, zorder=3, label="Listed price")
+    ax.scatter(xs[outside], y[outside], s=30, color=RED, marker="x", zorder=4, label="Outside range")
+    ax.set_yscale("log")
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"${v:,.0f}"))
+    ax.set_xticks([])
+    ax.set_xlabel("40 random test stones, sorted by fitted price")
+    ax.set_ylabel("Price (log scale)")
+    ax.legend(fontsize=7, loc="upper left")
+    fig.tight_layout()
+    fig.savefig(out / "ranges_example.png")
+    plt.close(fig)
+
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7, 2.6))
+    plot_coverage(a1, rng_res)
+    a1.legend(fontsize=6, loc="upper right", ncol=3, handlelength=1.2, columnspacing=0.8)
+    a1.set_title("(a) Coverage by price band", fontsize=9)
+    plot_clarity(a2, clar)
+    a2.set_title("(b) Fitted price by clarity", fontsize=9)
+    for a in (a1, a2):
+        a.tick_params(labelsize=7)
+        a.xaxis.label.set_size(8)
+        a.yaxis.label.set_size(8)
+    a2.tick_params(axis="x", labelsize=6)
+    fig.tight_layout()
+    fig.savefig(out / "fig_extension_combined.png")
+    plt.close(fig)
+    log("figures written")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -344,6 +481,8 @@ def main() -> None:
     results["ranges"], ranges = price_ranges(train, test, fit_pos, cal_pos, pred_point)
     results["listing_review"] = listing_review(test, ranges, pred_point)
     results["clarity_by_carat"] = clarity_by_carat(train)
+    make_figures(out, results, test, ranges, pred_point)
+    results["runtime_seconds"] = round(time.time() - T0, 1)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
     log("done")

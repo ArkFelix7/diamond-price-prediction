@@ -91,7 +91,7 @@ def mape_by_band(y_true, y_pred) -> dict:
     }
 
 
-def sanity_check(train, test) -> dict:
+def sanity_check(train, test) -> tuple[dict, np.ndarray]:
     """Ground rule 6: dollar-target boosting on all training rows."""
     model = HistGradientBoostingRegressor(**BOOST_PARAMS)
     model.fit(ordinal_frame(train, ALL_X), train["price"])
@@ -99,7 +99,58 @@ def sanity_check(train, test) -> dict:
     log(f"SANITY dollar-target boosting: RMSE ${m['rmse']:.0f}, MAE ${m['mae']:.0f}, MAPE {m['mape']:.2f}%")
     ok = abs(m["rmse"] - 540) < 10 and abs(m["mae"] - 282) < 6 and abs(m["mape"] - 7.6) < 0.15
     assert ok, f"sanity check failed: {m}"
-    return m
+    return m, model.predict(ordinal_frame(test, ALL_X))
+
+
+def fit_cal_split(train_idx):
+    """Ground rule 5: carve calibration rows from training rows only.
+
+    Returns positions into the training frame (34,506 fit / 8,627 cal)."""
+    fit_rows, cal_rows = train_test_split(train_idx, test_size=0.2, random_state=SEED)
+    pos = {v: i for i, v in enumerate(train_idx)}
+    fit_pos = np.array([pos[v] for v in fit_rows])
+    cal_pos = np.array([pos[v] for v in cal_rows])
+    assert (len(fit_pos), len(cal_pos)) == (N_FIT, N_CAL), (len(fit_pos), len(cal_pos))
+    return fit_pos, cal_pos
+
+
+def log_target_ensembles(train, test, fit_pos, cal_pos, dollar_boost: dict) -> tuple[dict, np.ndarray]:
+    """Task 2: boosting and forest on log(price), back-transformed with Duan smearing."""
+    Xtr, Xte = ordinal_frame(train, ALL_X), ordinal_frame(test, ALL_X)
+    y_tr, y_te = train["price"].to_numpy(float), test["price"].to_numpy(float)
+    ly_tr = np.log(y_tr)
+    res = {}
+
+    # boosting: smearing factor from training-row residuals
+    boost = HistGradientBoostingRegressor(**BOOST_PARAMS).fit(Xtr, ly_tr)
+    smear_b = float(np.mean(np.exp(ly_tr - boost.predict(Xtr))))
+    pred_boost_log = smear_b * np.exp(boost.predict(Xte))
+    res["boosting"] = {
+        "dollar": dollar_boost,
+        "log": {**metrics(y_te, pred_boost_log), "smearing": smear_b,
+                "mape_by_band": mape_by_band(y_te, pred_boost_log)},
+    }
+
+    # forest, dollar target, all training rows (team baseline)
+    forest_d = RandomForestRegressor(**FOREST_PARAMS).fit(Xtr, y_tr)
+    pred_forest_d = forest_d.predict(Xte)
+    # forest, log target, all training rows; the forest's in-sample residuals are
+    # too optimistic, so the smearing factor comes from a forest fit on the fit
+    # rows and scored on the (unseen) calibration rows.
+    forest_fit = RandomForestRegressor(**FOREST_PARAMS).fit(Xtr.iloc[fit_pos], ly_tr[fit_pos])
+    smear_f = float(np.mean(np.exp(ly_tr[cal_pos] - forest_fit.predict(Xtr.iloc[cal_pos]))))
+    forest_l = RandomForestRegressor(**FOREST_PARAMS).fit(Xtr, ly_tr)
+    pred_forest_log = smear_f * np.exp(forest_l.predict(Xte))
+    res["forest"] = {
+        "dollar": {**metrics(y_te, pred_forest_d), "mape_by_band": mape_by_band(y_te, pred_forest_d)},
+        "log": {**metrics(y_te, pred_forest_log), "smearing": smear_f,
+                "mape_by_band": mape_by_band(y_te, pred_forest_log)},
+    }
+    for name in ("boosting", "forest"):
+        for tgt in ("dollar", "log"):
+            m = res[name][tgt]
+            log(f"{name:8s} {tgt:6s}: RMSE ${m['rmse']:.0f}, MAE ${m['mae']:.0f}, MAPE {m['mape']:.2f}%")
+    return res, pred_boost_log
 
 
 def main() -> None:
@@ -113,7 +164,12 @@ def main() -> None:
     clean, train, test, train_idx, test_idx = load_and_split(Path(args.csv))
     log(f"clean {len(clean)}, train {len(train)}, test {len(test)}")
     results = {"n_clean": len(clean), "n_train": len(train), "n_test": len(test)}
-    results["sanity_dollar_boosting"] = sanity_check(train, test)
+    sanity, pred_boost_dollar = sanity_check(train, test)
+    results["sanity_dollar_boosting"] = sanity
+    fit_pos, cal_pos = fit_cal_split(train_idx)
+    results["n_fit"], results["n_cal"] = len(fit_pos), len(cal_pos)
+    dollar_boost = {**sanity, "mape_by_band": mape_by_band(test["price"], pred_boost_dollar)}
+    results["log_target"], pred_point = log_target_ensembles(train, test, fit_pos, cal_pos, dollar_boost)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
     log("done")

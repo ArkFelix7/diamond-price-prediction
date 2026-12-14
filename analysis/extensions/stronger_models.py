@@ -385,6 +385,45 @@ def random_search(name, maker, space, X, y, folds, n_iter):
     return {"best_params": best[0], "cv": best[1], "trials": trials}
 
 
+# --------------------------------------------------------------------------- stacking
+
+
+def fit_meta(Z: np.ndarray, ylog: np.ndarray):
+    """Non-negative linear meta-learner on log predictions (with intercept)."""
+    from sklearn.linear_model import LinearRegression
+
+    return LinearRegression(positive=True).fit(Z, ylog)
+
+
+def cv_stack(Z: np.ndarray, y: np.ndarray, folds) -> dict:
+    """CV of the meta-learner on the base models' OOF log predictions (same folds).
+
+    Smearing factor per fold = mean exp(residual) of the meta fit on its training folds; those
+    residuals are already out-of-fold for the base models.
+    """
+    ylog = np.log(y)
+    oof_log = np.zeros(len(y))
+    oof_usd = np.zeros(len(y))
+    fr, fm = [], []
+    for tr, va in folds:
+        meta = fit_meta(Z[tr], ylog[tr])
+        s = float(np.mean(np.exp(ylog[tr] - meta.predict(Z[tr]))))
+        oof_log[va] = meta.predict(Z[va])
+        oof_usd[va] = np.exp(oof_log[va]) * s
+        mm = metrics(y[va], oof_usd[va])
+        fr.append(mm["rmse"])
+        fm.append(mm["mape"])
+    return {
+        "oof_log": oof_log,
+        "oof_usd": oof_usd,
+        "cv_rmse": float(np.mean(fr)),
+        "cv_rmse_sd": float(np.std(fr, ddof=1)),
+        "cv_mape": float(np.mean(fm)),
+        "cv_mape_sd": float(np.std(fm, ddof=1)),
+        "fold_rmse": fr,
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -440,9 +479,24 @@ def main():
             log(f"skip {name}: {e}")
             tuned[name] = {"skipped": str(e)}
 
+    # stacked ensemble on the best 4 log-target base models by CV RMSE
+    log_models = [k for k in cv_res if "oof_log" in cv_res[k]]
+    bases = sorted(log_models, key=lambda k: cv_res[k]["cv_rmse"])[:4]
+    Z = np.column_stack([cv_res[k]["oof_log"] for k in bases])
+    cv_res["Stacked ensemble"] = cv_stack(Z, y_tr, folds)
+    meta = fit_meta(Z, np.log(y_tr))
+    stack_info = {
+        "bases": bases,
+        "weights": dict(zip(bases, map(float, meta.coef_))),
+        "intercept": float(meta.intercept_),
+        "smear": float(np.mean(np.exp(np.log(y_tr) - meta.predict(Z)))),
+    }
+    log(f"stack bases {bases} weights {stack_info['weights']} -> CV RMSE {cv_res['Stacked ensemble']['cv_rmse']:.1f} MAPE {cv_res['Stacked ensemble']['cv_mape']:.2f}")
+
     results = {"magic_weights": magic, "feature_study": feats, "chosen_feature_set": {"name": chosen, "groups": groups},
                "cv": {k: summary(v) for k, v in cv_res.items()},
                "tuning": {k: {kk: vv for kk, vv in v.items() if kk != "cv"} for k, v in tuned.items()}}
+    results["stack"] = stack_info
     json.dump(results, open(out / "stronger_models_results.json", "w"), indent=2)
 
 

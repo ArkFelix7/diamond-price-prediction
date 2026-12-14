@@ -640,10 +640,42 @@ def buyer_ranges(out: Path, train, test, fit_pos, cal_pos) -> dict:
     return res
 
 
+ROBUST_SEEDS = list(range(1, 11))
+
+
+def robustness(train, test, train_idx) -> dict:
+    """Item F (--robust): re-split the training rows into fit/cal with 10 other
+    seeds (test rows fixed) and refit CQR each time."""
+    Xtr, Xte = ordinal_frame(train, ALL_X), ordinal_frame(test, ALL_X)
+    ly_tr = np.log(train["price"].to_numpy(float))
+    y_te = test["price"].to_numpy(float)
+    pos = {v: i for i, v in enumerate(train_idx)}
+    runs = []
+    for seed in ROBUST_SEEDS:
+        fit_rows, cal_rows = train_test_split(train_idx, test_size=0.2, random_state=seed)
+        fp = np.array([pos[v] for v in fit_rows])
+        cp = np.array([pos[v] for v in cal_rows])
+        _, _, E, lo_log, hi_log = cqr(Xtr.iloc[fp], ly_tr[fp], Xtr.iloc[cp], ly_tr[cp], Xte, ALPHA)
+        r = interval_report(y_te, np.exp(lo_log), np.exp(hi_log))
+        runs.append({"seed": seed, "coverage": r["overall"]["coverage"],
+                     "coverage_10k_plus": r["by_band"]["10k+"]["coverage"],
+                     "median_width_pct": r["overall"]["median_width_pct"]})
+        log(f"robust seed {seed}: coverage {runs[-1]['coverage']:.3f}, 10k+ {runs[-1]['coverage_10k_plus']:.3f}")
+    res = {"seeds": ROBUST_SEEDS, "runs": runs}
+    for k in ("coverage", "coverage_10k_plus", "median_width_pct"):
+        v = np.array([r[k] for r in runs])
+        res[k] = {"mean": float(v.mean()), "sd": float(v.std(ddof=1)), "min": float(v.min()), "max": float(v.max())}
+    log(f"robust CQR coverage {res['coverage']['mean']:.3f} +/- {res['coverage']['sd']:.3f}, "
+        f"10k+ {res['coverage_10k_plus']['mean']:.3f} +/- {res['coverage_10k_plus']['sd']:.3f}")
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
     ap.add_argument("--out", default="analysis/extensions/out")
+    ap.add_argument("--robust", action="store_true",
+                    help="also repeat the fit/cal split with 10 seeds (slow, about 20 extra model fits)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -674,7 +706,15 @@ def main() -> None:
     results["buyer_ranges"] = buyer_ranges(out, train, test, fit_pos, cal_pos)
     plot_coverage_by_group(out, results["coverage_by_group"],
                            [("split_conformal", "Fixed band", MUTED), ("cqr", "CQR", GREEN)])
+    if args.robust:
+        results["robustness"] = robustness(train, test, train_idx)
+    else:
+        # keep results from an earlier --robust run rather than dropping them
+        prev = out / "extension_results.json"
+        if prev.exists() and "robustness" in json.loads(prev.read_text()):
+            results["robustness"] = json.loads(prev.read_text())["robustness"]
     results["runtime_seconds"] = round(time.time() - T0, 1)
+    results["ran_robust"] = bool(args.robust)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
     log("done")

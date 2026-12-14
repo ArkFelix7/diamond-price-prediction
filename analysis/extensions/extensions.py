@@ -230,6 +230,64 @@ def price_ranges(train, test, fit_pos, cal_pos, pred_point) -> tuple[dict, dict]
     return res, ranges
 
 
+CARAT_BINS = [0, 0.5, 1, 1.5, 2, 6]
+CARAT_LABELS = ["(0,0.5]", "(0.5,1]", "(1,1.5]", "(1.5,2]", "(2,6]"]
+
+
+def listing_review(test, ranges, pred_point) -> dict:
+    """Task 4: flag a test stone when its listed price falls outside its CQR range."""
+    y = test["price"].to_numpy(float)
+    lo, hi = ranges["lo"], ranges["hi"]
+    above, below = y > hi, y < lo
+    flagged = above | below
+    res = {
+        "n_test": int(len(y)),
+        "n_flagged": int(flagged.sum()),
+        "share_flagged": float(flagged.mean()),
+        "n_above": int(above.sum()),
+        "n_below": int(below.sum()),
+    }
+    cbin = pd.cut(test["carat"], CARAT_BINS, labels=CARAT_LABELS)
+    res["flag_rate_by_carat"] = {
+        str(b): {"n": int((cbin == b).sum()), "flag_rate": float(flagged[np.asarray(cbin == b)].mean())}
+        for b in CARAT_LABELS
+    }
+    implied = 200 * test["z"] / (test["x"] + test["y"])
+    off = np.asarray((test["depth"] - implied).abs() > 5)
+    res["depth_inconsistent"] = {
+        "n": int(off.sum()),
+        "n_flagged": int(flagged[off].sum()),
+        "flag_rate": float(flagged[off].mean()),
+        "flag_rate_others": float(flagged[~off].mean()),
+    }
+    # relative gap: how far outside the range, as a share of the nearer range edge
+    gap = np.where(above, y / hi - 1, np.where(below, 1 - y / lo, 0.0))
+    top = np.argsort(-gap)[:5]
+    res["largest_gaps"] = [
+        {
+            "carat": float(test["carat"].iloc[i]),
+            "cut": test["cut"].iloc[i],
+            "color": test["color"].iloc[i],
+            "clarity": test["clarity"].iloc[i],
+            "price": int(y[i]),
+            "fitted": float(pred_point[i]),
+            "range_lo": float(lo[i]),
+            "range_hi": float(hi[i]),
+            "side": "above" if above[i] else "below",
+            "relative_gap_pct": float(gap[i] * 100),
+        }
+        for i in top
+    ]
+    log(f"flagged {res['n_flagged']} ({res['share_flagged']*100:.1f}%): {res['n_above']} above, {res['n_below']} below")
+    log("flag rate by carat: " + ", ".join(f"{k} {v['flag_rate']*100:.1f}%" for k, v in res["flag_rate_by_carat"].items()))
+    d = res["depth_inconsistent"]
+    log(f"depth-inconsistent rows: {d['n_flagged']}/{d['n']} flagged ({d['flag_rate']*100:.1f}%)")
+    for r in res["largest_gaps"]:
+        log(f"  {r['carat']:.2f}ct {r['cut']} {r['color']} {r['clarity']} ${r['price']:,} fitted ${r['fitted']:,.0f} "
+            f"range ${r['range_lo']:,.0f}-${r['range_hi']:,.0f} ({r['side']}, {r['relative_gap_pct']:.0f}%)")
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -248,6 +306,7 @@ def main() -> None:
     dollar_boost = {**sanity, "mape_by_band": mape_by_band(test["price"], pred_boost_dollar)}
     results["log_target"], pred_point = log_target_ensembles(train, test, fit_pos, cal_pos, dollar_boost)
     results["ranges"], ranges = price_ranges(train, test, fit_pos, cal_pos, pred_point)
+    results["listing_review"] = listing_review(test, ranges, pred_point)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
     log("done")

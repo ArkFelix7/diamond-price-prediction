@@ -87,9 +87,8 @@ export function CoverageByBandChart({
           strokeDasharray="6 4"
         />
         <text
-          x={chartW - rightPad}
-          y={py(target) - 5}
-          textAnchor="end"
+          x={leftPad + 4}
+          y={py(target) + 12}
           fontSize="9"
           fill="#1c1915"
         >

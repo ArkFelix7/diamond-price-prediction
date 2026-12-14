@@ -1,6 +1,8 @@
 """Tiny prediction server called by the Next.js API route."""
 
 import json
+import math
+import os
 import sys
 
 import joblib
@@ -15,6 +17,12 @@ CLARITY = bundle["clarity"]
 DEPTH_MEDIAN = float(bundle["depth_median"])
 TABLE_MEDIAN = float(bundle["table_median"])
 MAE = round(bundle["metrics"]["mae"])
+
+# 90% price range: buyer-feature CQR models from analysis/extensions
+# (built by scripts/build_range_model.py). Optional; without the file the
+# output simply has no lo/hi.
+RANGE_PATH = "model/range_cqr.joblib"
+RANGE = joblib.load(RANGE_PATH) if os.path.exists(RANGE_PATH) else None
 
 payload = json.loads(sys.stdin.read())
 
@@ -67,10 +75,25 @@ frame = pd.DataFrame([{
 price = float(MODEL.predict(frame[COLUMNS])[0])
 price = max(price, 0.0)
 
-print(json.dumps({
+result = {
     "price": round(price),
     "mae": MAE,
     "used_defaults": used_defaults,
     "depth": round(depth, 1),
     "table": round(table, 1),
-}))
+}
+
+if RANGE is not None:
+    row = pd.DataFrame([{
+        "carat": carat,
+        "cut": RANGE["cut"].index(cut),
+        "color": RANGE["color"].index(color),
+        "clarity": RANGE["clarity"].index(clarity),
+        "depth": depth,
+        "table": table,
+    }])[RANGE["features"]]
+    result["lo"] = round(math.exp(float(RANGE["q_lo"].predict(row)[0]) - RANGE["E"]))
+    result["hi"] = round(math.exp(float(RANGE["q_hi"].predict(row)[0]) + RANGE["E"]))
+    result["level"] = round(1 - RANGE["alpha"], 2)
+
+print(json.dumps(result))

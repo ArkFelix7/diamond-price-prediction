@@ -1,0 +1,163 @@
+% ============================================================
+% CS559 final report: additions for Aarya Shah (v2, numbers from the real run)
+% Source of every number: analysis/extensions/out/extension_results.json
+%   (branch aarya/price-ranges) and, for Sec. 4b, out_models/stronger_models_results.json
+%   (branch aarya/stronger-models).
+% Changes from v1:
+%   - Dollar-target boosting MAPE is 7.6% (7.635%), not 7.7%, matching Table II.
+%   - Coverage/flag numbers updated to the actual run (10.6% flagged, etc.).
+%   - Depth-inconsistent claim is "3 of 5 test rows", not "60%".
+%   - Adds the residual-scaled (normalized) conformal baseline, which matches CQR's
+%     coverage with narrower ranges, so the claim is "adaptive beats fixed", not "CQR is best".
+%   - Adds the 10-split robustness check.
+% FITTING IN 5 PAGES: delete the paragraph in Sec. V that starts "The order also matches
+%   the ranges expected before the test set was opened" (about 10 lines), shrink Fig. 2
+%   to 0.85\columnwidth, and use the combined figure (fig_extension_combined.png) instead
+%   of two separate figures if still over.
+% ============================================================
+
+% ---- 1. AUTHOR BLOCK (replace the existing \author{...}) ----
+\author{\IEEEauthorblockN{Sandun Munasinghe, Om Jethva, and Aarya Shah}
+\IEEEauthorblockA{\textit{Department of Computer Science}\\
+\textit{Stevens Institute of Technology}\\
+Hoboken, NJ, USA\\
+\{smunasin, ojethva, ashah14\}@stevens.edu}}
+% (check Aarya's Stevens email handle)
+
+% ---- 2. ABSTRACT: insert before "The reference describes this catalog." ----
+Refitting boosting on log price lowers its percent error to 6.4\%, and conformal
+calibration on held-out training rows turns each quote into a 90\% price range. A
+fixed $\pm$15\% band covers only 87\% of stones above \$10,000 and 77\% above two
+carats, while adaptive ranges hold near 90\% in both groups.
+
+% ---- 3. EXPERIMENTAL SETUP: append at the end of Section IV ----
+Two extensions reuse the same split and the boosting settings chosen above. First,
+boosting and the forest are refit on log price and returned to dollars with the
+smearing factor [5], because Table~III shows the error is roughly proportional to
+price. Second, 20\% of the training rows (8,627 stones) are held out as a calibration
+set to build 90\% price ranges, and the models are refit on the other 34,506. Three
+range methods are compared. Split conformal prediction [10] adds one fixed half-width
+to the log prediction. A residual-scaled variant divides each calibration residual by
+a boosting estimate of its typical size, so the half-width grows where errors are
+larger. Conformalized quantile regression (CQR) [9] fits the 5th and 95th percentiles
+of log price with quantile-loss boosting and widens both by a calibration correction.
+All three carry a finite-sample guarantee of at least 90\% average coverage. The test
+rows are still scored once.
+
+% ---- 4. RESULTS: new subsection, place after the buyer-model paragraph ----
+\subsection{From a Point Estimate to a Price Range}
+Fitting log price instead of dollars leaves boosting's RMSE unchanged (\$540) but
+lowers its MAE from \$282 to \$273 and its MAPE from 7.6\% to 6.4\%, the lowest
+percent error among the study's models. The gain is concentrated in cheap stones
+(MAPE under \$1,000 falls from 9.0\% to 5.3\%), where a fixed dollar error is a large
+fraction of price. The smearing factor is 1.003. The forest changes little (6.6\% to
+6.5\%), consistent with its leaves already averaging nearby prices.
+
+A point estimate does not say how far off it may be. The fixed split-conformal range
+is $+$15\%/$-$13\% around the fitted price and covers 89.8\% of test stones, but its
+coverage falls with price, from 93.8\% under \$1,000 to 86.7\% at \$10,000 and above
+(Fig.~5), and to 77.0\% for the 366 test stones above two carats. CQR covers 89.4\%
+overall, 91.6\% above \$10,000 and 89.9\% above two carats, because it widens where
+prices are harder to fit (median width 32.4\% of price above \$10,000 against 26.9\% to
+28.5\% elsewhere). Re-drawing the calibration split ten times gives 89.1\%$\pm$0.3\%
+overall and 90.8\%$\pm$0.4\% above \$10,000, so the result is not an accident of one
+split. The residual-scaled range reaches the same coverage (89.9\% overall, 91.7\%
+above \$10,000) with narrower ranges (median 25.2\% of price against 28.2\% for CQR),
+so the lesson is that an adaptive width beats a fixed one, not that CQR is the only
+way to get it. The width carries information: test stones in the narrowest quarter of
+CQR ranges have 4.9\% MAPE and those in the widest quarter 8.5\%.
+
+This gives the report's ``wide miss'' a concrete rule: a listing outside its 90\%
+range is flagged for review. The rule flags 10.6\% of test stones, split almost evenly
+above (538) and below (606) the range, and 3 of the 5 test rows whose recorded depth
+percent disagrees with their dimensions. That last group is too small to estimate a
+rate, but it is the behaviour a review rule should have. A flag is a reason to inspect
+a listing, not proof of an error.
+
+Fig.~6 repeats the clarity curve of Fig.~4 at four weights. Moving from I1 to IF adds
+about \$1,200 at 0.5 carat, \$5,100 at 1.0 carat, and \$10,400 at 1.5 carats, which is
+the size-by-grade interaction a straight line cannot represent. At 2.0 carats the
+curve flattens near \$18,800 because the catalog stops at \$18,823. That is a limit of
+the data, not evidence that clarity matters less on large stones.
+
+% ---- 4b. RESULTS: stronger point models (source: out_models/stronger_models_results.json,
+%      the --fast run, 6 settings per library; the test set was scored once) ----
+\subsection{Can a Stronger Learner Do Better?}
+LightGBM, XGBoost, and CatBoost were tuned on log price with a small random search
+judged by five-fold cross-validation on the training rows, and their out-of-fold
+predictions were combined by a non-negative linear stack. Engineered features
+(log carat, volume and volume per carat, length-to-width ratio, and indicators for
+the round weights 0.5, 0.7, 0.9, 1.0, 1.5, and 2.0 carats) moved boosting's
+validation RMSE by about \$1, inside the fold spread. The round-weight premium is
+real in the data (median price per carat rises 21\% from 0.95--0.99 to 1.00--1.04
+carats and 28\% at 1.5 carats), but trees already find it by splitting on carat.
+Cross-validation chose the stack (weights 0.41 LightGBM, 0.35 XGBoost, 0.24
+CatBoost). Scored once on the test stones, it reaches RMSE \$521, MAE \$259, and MAPE
+6.1\%, against \$540, \$282, and 7.6\% for the team's boosting. A paired bootstrap
+of the test rows puts the RMSE difference at $-$\$19 (95\% interval $-$\$26 to
+$-$\$12). Most of the percent-error gain comes from the log target; against
+log-target boosting with the team's settings (\$537, 6.4\%) the stack gains about
+\$16 and 0.3 points, which was not tested for significance. Because the stack's
+inputs reuse the tuning folds, its validation score is slightly optimistic; the
+test score is not.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{coverage_by_band.png}
+\caption{Share of test stones inside their 90\% range by listed price. The fixed band
+under-covers expensive stones; the adaptive (CQR) range does not.}
+\label{fig:coverage}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{clarity_by_carat.png}
+\caption{Fitted price by clarity at four weights (Ideal cut, G color, depth 62\%,
+table 58\%). The 2.0-carat curve is capped by the catalog's maximum price.}
+\label{fig:claritycarat}
+\end{figure}
+
+% ---- 5. CONCLUSION: add before the last sentence ----
+A log-price target lowers boosting's percent error to 6.4\%, and calibrated 90\% ranges
+with an adaptive width hold their coverage on expensive and heavy stones, where a fixed
+band does not, and flag about one listing in ten for review.
+
+% ---- 6. BIBLIOGRAPHY: add ----
+% [9] Y. Romano, E. Patterson, and E. Cand\`es, ``Conformalized quantile regression,''
+%     in Proc. NeurIPS, 2019, pp. 3538--3548.
+% [10] V. Vovk, A. Gammerman, and G. Shafer, Algorithmic Learning in a Random World.
+%     New York, NY, USA: Springer, 2005.
+
+% ---- 7. INDIVIDUAL TEAM MEMBER CONTRIBUTIONS (replace the whole section) ----
+% Om's and Sandun's paragraphs below keep their own wording from the current report;
+% only "Both authors" became "All three authors". Confirm with them before submitting.
+\section*{Individual Team Member Contributions}
+All three authors used the shared 80/20 split and reviewed one another's sections
+before submission. Aarya Shah joined the group after the proposal was submitted and
+took ownership of the uncertainty and extension analysis.
+
+\textbf{Om Jethva} wrote the introduction and the problem description; built the
+shared cleaning and split and fit linear regression, ridge regression, and the log-log
+baseline; wrote the experimental setup; fit the random forest, ran the size-column
+ablation, and produced the error-by-price-band plots; wrote the results tables; and
+wrote the conclusion. For the video, Om recorded the problem segment and the results
+segment.
+
+\textbf{Sandun Munasinghe} wrote the dataset description, including the attribute
+table and the price-against-carat figure; fit k-nearest neighbors and the decision tree
+and ran the sensitivity check; fit gradient boosting and produced the metric
+comparison, the bootstrap interval, and the grade-effect curves; wrote the discussion
+of the ranking; handled the references and the LaTeX; and built the web calculator.
+For the video, Sandun recorded the data segment and edited and narrated the
+presentation.
+
+\textbf{Aarya Shah} designed and implemented the extension analysis
+(\texttt{analysis/extensions/}): log-target boosting and forest with smearing; three
+calibrated 90\% range methods (split conformal, residual-scaled conformal, and CQR)
+with a calibration set carved from training rows only; coverage by price band, carat,
+cut, and clarity, across nominal levels, and over ten calibration re-splits; the
+listing-review rule; the clarity-by-carat interaction curves; buyer-feature ranges, a
+command-line quote tool, and the range and listing check in the web calculator; and
+the stronger-learner comparison. Aarya wrote the price-range subsection, Figs.~5--6,
+and the matching setup, abstract, and conclusion text, redesigned the slide deck, and
+recorded the price-range segment of the video.

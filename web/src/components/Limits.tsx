@@ -39,11 +39,11 @@ export default function Limits() {
           </ul>
 
           <p className="mt-6 text-sm text-muted">
-            Sandun Munasinghe and Om Jethva, Department of Computer Science,
-            Stevens Institute of Technology. The study design is the CS 559
-            proposal: one shared split, linear and ridge baselines, a log-log
-            baseline, nearest neighbors, a tree, a forest, and gradient
-            boosting.
+            Sandun Munasinghe, Om Jethva, and Aarya Shah, Department of
+            Computer Science, Stevens Institute of Technology. The study design
+            is the CS 559 proposal: one shared split, linear and ridge
+            baselines, a log-log baseline, nearest neighbors, a tree, a forest,
+            and gradient boosting. Aarya Shah added the 90% price ranges.
           </p>
         </div>
       </div>

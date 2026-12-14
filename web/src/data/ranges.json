@@ -1,0 +1,168 @@
+{
+  "source": "analysis/extensions/out/extension_results.json",
+  "alpha": 0.1,
+  "n_test": 10784,
+  "n_cal": 8627,
+  "fixed": {
+    "coverage": 0.8985,
+    "half_width_up_pct": 14.8,
+    "half_width_down_pct": 12.9,
+    "median_width_pct": 27.8
+  },
+  "cqr": {
+    "coverage": 0.8939,
+    "median_width_pct": 28.2,
+    "mape_by_width_quartile": [
+      4.89,
+      5.74,
+      6.52,
+      8.54
+    ]
+  },
+  "calculator": {
+    "features": [
+      "carat",
+      "cut",
+      "color",
+      "clarity",
+      "depth",
+      "table"
+    ],
+    "coverage": 0.8957,
+    "median_width_pct": 29.4,
+    "median_width_usd": 681
+  },
+  "bands": [
+    {
+      "band": "Under $1k",
+      "n": 2859,
+      "fixed": 0.9384,
+      "cqr": 0.9101,
+      "calculator": 0.9192,
+      "cqr_width_pct": 28.5,
+      "calculator_width_pct": 33.9
+    },
+    {
+      "band": "$1k–2.5k",
+      "n": 2590,
+      "fixed": 0.895,
+      "cqr": 0.8795,
+      "calculator": 0.8923,
+      "cqr_width_pct": 26.9,
+      "calculator_width_pct": 27.0
+    },
+    {
+      "band": "$2.5k–5k",
+      "n": 2379,
+      "fixed": 0.8831,
+      "cqr": 0.8878,
+      "calculator": 0.8836,
+      "cqr_width_pct": 27.9,
+      "calculator_width_pct": 27.4
+    },
+    {
+      "band": "$5k–10k",
+      "n": 1909,
+      "fixed": 0.8795,
+      "cqr": 0.8848,
+      "calculator": 0.8732,
+      "cqr_width_pct": 27.7,
+      "calculator_width_pct": 26.8
+    },
+    {
+      "band": "$10k+",
+      "n": 1047,
+      "fixed": 0.8672,
+      "cqr": 0.916,
+      "calculator": 0.9083,
+      "cqr_width_pct": 32.4,
+      "calculator_width_pct": 34.4
+    }
+  ],
+  "listing_review": {
+    "n_test": 10784,
+    "n_flagged": 1144,
+    "share_flagged": 0.1061,
+    "n_above": 538,
+    "n_below": 606
+  },
+  "clarity_by_carat": {
+    "fixed": {
+      "cut": "Ideal",
+      "color": "G",
+      "depth": 62.0,
+      "table": 58.0
+    },
+    "carats": [
+      "0.5",
+      "1.0",
+      "1.5",
+      "2.0"
+    ],
+    "rows": [
+      {
+        "clarity": "I1",
+        "0.5": 823,
+        "1.0": 3156,
+        "1.5": 5552,
+        "2.0": 8455
+      },
+      {
+        "clarity": "SI2",
+        "0.5": 1040,
+        "1.0": 4219,
+        "1.5": 8261,
+        "2.0": 14145
+      },
+      {
+        "clarity": "SI1",
+        "0.5": 1190,
+        "1.0": 5007,
+        "1.5": 10669,
+        "2.0": 16283
+      },
+      {
+        "clarity": "VS2",
+        "0.5": 1430,
+        "1.0": 6176,
+        "1.5": 12706,
+        "2.0": 16997
+      },
+      {
+        "clarity": "VS1",
+        "0.5": 1530,
+        "1.0": 6736,
+        "1.5": 13564,
+        "2.0": 17514
+      },
+      {
+        "clarity": "VVS2",
+        "0.5": 1800,
+        "1.0": 7584,
+        "1.5": 14704,
+        "2.0": 18041
+      },
+      {
+        "clarity": "VVS1",
+        "0.5": 1934,
+        "1.0": 7930,
+        "1.5": 15437,
+        "2.0": 18336
+      },
+      {
+        "clarity": "IF",
+        "0.5": 2046,
+        "1.0": 8228,
+        "1.5": 15915,
+        "2.0": 18876
+      }
+    ],
+    "span_I1_to_IF": {
+      "0.5": 1223,
+      "1.0": 5072,
+      "1.5": 10362,
+      "2.0": 10421
+    },
+    "catalog_max_price": 18823
+  }
+}

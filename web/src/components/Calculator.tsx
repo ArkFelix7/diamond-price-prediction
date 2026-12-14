@@ -16,7 +16,18 @@ type PredictionResult = {
   used_defaults: string[];
   depth: number;
   table: number;
+  lo?: number;
+  hi?: number;
+  level?: number;
 };
+
+function usd(value: number) {
+  return value.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  });
+}
 
 const presets = [
   { label: "1.00 ct · Ideal · D · VS1", carat: "1", cut: "Ideal", color: "D", clarity: "VS1" },
@@ -31,6 +42,7 @@ export default function Calculator() {
   const [clarity, setClarity] = useState("VS2");
   const [depth, setDepth] = useState("");
   const [table, setTable] = useState("");
+  const [listed, setListed] = useState("");
   const [result, setResult] = useState<PredictionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -75,18 +87,42 @@ export default function Calculator() {
     setClarity(p.clarity);
     setDepth("");
     setTable("");
+    setListed("");
     predict({ carat: p.carat, cut: p.cut, color: p.color, clarity: p.clarity });
   }
 
-  const priceDisplay = loading
-    ? "..."
-    : result
-    ? result.price.toLocaleString("en-US", {
-        style: "currency",
-        currency: "USD",
-        maximumFractionDigits: 0,
-      })
-    : "—";
+  const priceDisplay = loading ? "..." : result ? usd(result.price) : "—";
+
+  const range =
+    !loading && result && result.lo != null && result.hi != null
+      ? { lo: result.lo, hi: result.hi, level: Math.round((result.level ?? 0.9) * 100) }
+      : null;
+
+  const listedPrice = Number(listed);
+  let listing: { text: string; flag: boolean } | null = null;
+  if (range && listed !== "" && listedPrice > 0) {
+    if (listedPrice > range.hi) {
+      const pct = Math.round(((listedPrice - range.hi) / range.hi) * 100);
+      listing = {
+        text: `Listed at ${usd(listedPrice)}: above the range by ${usd(listedPrice - range.hi)} (${pct}%).`,
+        flag: true,
+      };
+    } else if (listedPrice < range.lo) {
+      const pct = Math.round(((range.lo - listedPrice) / range.lo) * 100);
+      listing = {
+        text: `Listed at ${usd(listedPrice)}: below the range by ${usd(range.lo - listedPrice)} (${pct}%).`,
+        flag: true,
+      };
+    } else {
+      listing = {
+        text: `Listed at ${usd(listedPrice)}: inside the range.`,
+        flag: false,
+      };
+    }
+  }
+
+  const pointOutside =
+    range && result && (result.price < range.lo || result.price > range.hi);
 
   const hint = result
     ? `Reference from the catalog model.${
@@ -95,7 +131,11 @@ export default function Calculator() {
           : ` Depth ${result.depth}% and table ${result.table}% were used as entered.`
       } On held-out stones the average absolute miss for this calculator was about $${result.mae.toLocaleString(
         "en-US"
-      )}.`
+      )}.${
+        result.lo != null
+          ? " About nine in ten held-out stones landed inside their range."
+          : ""
+      }`
     : error
     ? error
     : "The price appears here. It will not update the listing, and it is not a substitute for looking at the stone.";
@@ -214,6 +254,21 @@ export default function Calculator() {
                       className="w-full rounded-lg border border-[#3d5c50] bg-[#16362b] px-3 py-2.5 text-base text-[#f6f1e7] placeholder-[#8aa396] outline-none focus:border-gold-soft focus:ring-1 focus:ring-gold-soft"
                     />
                   </div>
+
+                  <div className="col-span-2">
+                    <label className="mb-1.5 block text-xs uppercase tracking-wider text-[#d5c7b4]">
+                      Listed price $ <span className="normal-case tracking-normal">(optional)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={listed}
+                      onChange={(e) => setListed(e.target.value)}
+                      placeholder="Price on the listing"
+                      className="w-full rounded-lg border border-[#3d5c50] bg-[#16362b] px-3 py-2.5 text-base text-[#f6f1e7] placeholder-[#8aa396] outline-none focus:border-gold-soft focus:ring-1 focus:ring-gold-soft"
+                    />
+                  </div>
                 </div>
 
                 <button
@@ -245,6 +300,27 @@ export default function Calculator() {
                 <p className="mt-1 font-serif text-[clamp(3rem,6vw,4.5rem)] leading-none tracking-tighter">
                   {priceDisplay}
                 </p>
+                {range && (
+                  <p className="mt-3 text-sm text-[#f6f1e7]">
+                    {range.level}% range: {usd(range.lo)} – {usd(range.hi)}
+                  </p>
+                )}
+                {listing && (
+                  <p className="mt-1 text-sm text-[#d5c7b4]">
+                    {listing.text}{" "}
+                    {listing.flag && (
+                      <span className="font-semibold text-gold-soft">
+                        Worth a second look.
+                      </span>
+                    )}
+                  </p>
+                )}
+                {pointOutside && (
+                  <p className="mt-1 text-xs text-[#8aa396]">
+                    The reference price and the range come from two different
+                    fits, and for this stone they disagree. Read both loosely.
+                  </p>
+                )}
                 <p className="mt-3 max-w-sm text-sm text-[#d5c7b4]">
                   {hint}
                 </p>

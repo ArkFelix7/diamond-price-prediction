@@ -68,8 +68,12 @@ diamond-price/
 │       ├── data.ts             # Typed access to results.json
 │       └── format.ts           # Currency and number formatters
 ├── model/
-│   └── estimator.joblib        # Trained gradient boosting model
+│   ├── estimator.joblib        # Trained gradient boosting model
+│   └── range_cqr.joblib        # 90% price-range (CQR) models
 ├── predict.py                  # Python prediction script (called by API)
+├── scripts/
+│   ├── build_range_model.py    # Refits range_cqr.joblib from analysis/extensions
+│   └── build_ranges_json.py    # Writes src/data/ranges.json
 ├── public/figures/             # Static chart images from analysis
 ├── venv/                       # Python virtual environment
 ├── package.json
@@ -94,10 +98,22 @@ python analysis/run_study.py
 
 That rereads `analysis/diamonds.csv`, refits every model, and overwrites `data/results.json`, the figures, and `model/estimator.joblib`. The split seed is 559.
 
+## Price range
+
+`predict.py` also returns `lo` and `hi`, a 90% price range from conformalized quantile regression (Romano, Patterson and Candès, 2019) on the same buyer features. The models come from the price-range extension in `analysis/extensions/` (Aarya Shah). The saved copy there was pickled with scikit-learn 1.7.2, which this venv cannot load next to `estimator.joblib`, so `scripts/build_range_model.py` refits the same models (same split, seed and settings) under the venv's scikit-learn. The refit matches the analysis run: 89.6% test coverage, median width 29.4% of price. If `model/range_cqr.joblib` is missing, the API returns the point estimate only.
+
+From this folder:
+
+```bash
+venv/bin/pip install matplotlib                 # extensions.py imports it
+venv/bin/python scripts/build_range_model.py    # writes model/range_cqr.joblib
+python3 scripts/build_ranges_json.py            # writes src/data/ranges.json
+```
+
 ## Data source
 
 [Diamonds dataset on Kaggle](https://www.kaggle.com/datasets/shivam2503/diamonds) — the same table that ships with ggplot2. 53,917 round stones after cleaning.
 
 ## Authors
 
-Sandun Munasinghe and Om Jethva, Department of Computer Science, Stevens Institute of Technology.
+Sandun Munasinghe, Om Jethva, and Aarya Shah, Department of Computer Science, Stevens Institute of Technology. Aarya Shah added the 90% price ranges (`analysis/extensions/`, the calculator range, and the "How sure is the estimate?" section).

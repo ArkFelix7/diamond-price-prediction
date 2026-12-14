@@ -153,6 +153,83 @@ def log_target_ensembles(train, test, fit_pos, cal_pos, dollar_boost: dict) -> t
     return res, pred_boost_log
 
 
+ALPHA = 0.10
+
+
+def conformal_quantile(scores, alpha: float = ALPHA) -> float:
+    """The ceil((n+1)(1-alpha))-th smallest calibration score (clipped to n)."""
+    scores = np.sort(np.asarray(scores, float))
+    n = len(scores)
+    k = min(int(np.ceil((n + 1) * (1 - alpha))), n)
+    return float(scores[k - 1])
+
+
+def interval_report(y, lo, hi) -> dict:
+    """Coverage and median width (in % of listed price and in $), overall and by band."""
+    y, lo, hi = (np.asarray(a, float) for a in (y, lo, hi))
+    inside = (y >= lo) & (y <= hi)
+    width = hi - lo
+    bands = band_of(y)
+
+    def summary(m):
+        return {
+            "n": int(m.sum()),
+            "coverage": float(inside[m].mean()),
+            "median_width_pct": float(np.median(width[m] / y[m]) * 100),
+            "median_width_usd": float(np.median(width[m])),
+        }
+
+    return {"overall": summary(np.ones_like(y, bool)), "by_band": {b: summary(bands == b) for b in BAND_LABELS}}
+
+
+def price_ranges(train, test, fit_pos, cal_pos, pred_point) -> tuple[dict, dict]:
+    """Task 3: 90% ranges from split conformal (log scale) and CQR."""
+    Xtr, Xte = ordinal_frame(train, ALL_X), ordinal_frame(test, ALL_X)
+    ly_tr = np.log(train["price"].to_numpy(float))
+    y_te = test["price"].to_numpy(float)
+    X_fit, ly_fit = Xtr.iloc[fit_pos], ly_tr[fit_pos]
+    X_cal, ly_cal = Xtr.iloc[cal_pos], ly_tr[cal_pos]
+    res = {"alpha": ALPHA, "n_cal": int(len(cal_pos))}
+
+    # (a) split conformal: absolute log residual, fixed half-width
+    mean_model = HistGradientBoostingRegressor(**BOOST_PARAMS).fit(X_fit, ly_fit)
+    s = conformal_quantile(np.abs(ly_cal - mean_model.predict(X_cal)))
+    p_te = mean_model.predict(Xte)
+    lo_a, hi_a = np.exp(p_te - s), np.exp(p_te + s)
+    res["split_conformal"] = {
+        "s_log": s,
+        "half_width_up_pct": float((np.exp(s) - 1) * 100),
+        "half_width_down_pct": float((1 - np.exp(-s)) * 100),
+        **interval_report(y_te, lo_a, hi_a),
+    }
+
+    # (b) CQR, Romano et al. 2019
+    q_lo = HistGradientBoostingRegressor(loss="quantile", quantile=0.05, **BOOST_PARAMS).fit(X_fit, ly_fit)
+    q_hi = HistGradientBoostingRegressor(loss="quantile", quantile=0.95, **BOOST_PARAMS).fit(X_fit, ly_fit)
+    E = conformal_quantile(np.maximum(q_lo.predict(X_cal) - ly_cal, ly_cal - q_hi.predict(X_cal)))
+    lo_log, hi_log = q_lo.predict(Xte) - E, q_hi.predict(Xte) + E
+    lo_b, hi_b = np.exp(lo_log), np.exp(hi_log)
+    res["cqr"] = {"correction_log": E, **interval_report(y_te, lo_b, hi_b)}
+
+    # does the width track difficulty? point-model MAPE by quartile of log width
+    log_width = hi_log - lo_log
+    quart = pd.qcut(log_width, 4, labels=["Q1 (narrowest)", "Q2", "Q3", "Q4 (widest)"])
+    ape = np.abs(y_te - pred_point) / y_te * 100
+    res["cqr"]["point_mape_by_width_quartile"] = {
+        str(q): float(ape[np.asarray(quart == q)].mean()) for q in quart.categories
+    }
+
+    for name in ("split_conformal", "cqr"):
+        r = res[name]
+        bands = ", ".join(f"{b} {r['by_band'][b]['coverage']:.3f}" for b in BAND_LABELS)
+        log(f"{name}: coverage {r['overall']['coverage']:.3f} ({bands})")
+    log(f"split conformal half-width +{res['split_conformal']['half_width_up_pct']:.1f}%")
+    log("CQR width % by band: " + ", ".join(f"{b} {res['cqr']['by_band'][b]['median_width_pct']:.1f}" for b in BAND_LABELS))
+    log("point MAPE by width quartile: " + ", ".join(f"{v:.2f}" for v in res["cqr"]["point_mape_by_width_quartile"].values()))
+    ranges = {"lo": lo_b, "hi": hi_b, "lo_split": lo_a, "hi_split": hi_a}
+    return res, ranges
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -170,6 +247,7 @@ def main() -> None:
     results["n_fit"], results["n_cal"] = len(fit_pos), len(cal_pos)
     dollar_boost = {**sanity, "mape_by_band": mape_by_band(test["price"], pred_boost_dollar)}
     results["log_target"], pred_point = log_target_ensembles(train, test, fit_pos, cal_pos, dollar_boost)
+    results["ranges"], ranges = price_ranges(train, test, fit_pos, cal_pos, pred_point)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
     log("done")

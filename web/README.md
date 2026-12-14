@@ -116,4 +116,4 @@ python3 scripts/build_ranges_json.py            # writes src/data/ranges.json
 
 ## Authors
 
-Sandun Munasinghe and Om Jethva, Department of Computer Science, Stevens Institute of Technology.
+Sandun Munasinghe, Om Jethva, and Aarya Shah, Department of Computer Science, Stevens Institute of Technology. Aarya Shah added the 90% price ranges (`analysis/extensions/`, the calculator range, and the "How sure is the estimate?" section).

@@ -189,6 +189,16 @@ def interval_report(y, lo, hi) -> dict:
     return {"overall": summary(np.ones_like(y, bool)), "by_band": {b: summary(bands == b) for b in BAND_LABELS}}
 
 
+def cqr(X_fit, ly_fit, X_cal, ly_cal, X_new, alpha: float = ALPHA):
+    """CQR on log price: quantile boosting at alpha/2 and 1-alpha/2, conformal correction E.
+
+    Returns (q_lo model, q_hi model, E, lo_log, hi_log) where lo/hi are for X_new."""
+    q_lo = HistGradientBoostingRegressor(loss="quantile", quantile=alpha / 2, **BOOST_PARAMS).fit(X_fit, ly_fit)
+    q_hi = HistGradientBoostingRegressor(loss="quantile", quantile=1 - alpha / 2, **BOOST_PARAMS).fit(X_fit, ly_fit)
+    E = conformal_quantile(np.maximum(q_lo.predict(X_cal) - ly_cal, ly_cal - q_hi.predict(X_cal)), alpha)
+    return q_lo, q_hi, E, q_lo.predict(X_new) - E, q_hi.predict(X_new) + E
+
+
 def price_ranges(train, test, fit_pos, cal_pos, pred_point) -> tuple[dict, dict]:
     """Task 3: 90% ranges from split conformal (log scale) and CQR."""
     Xtr, Xte = ordinal_frame(train, ALL_X), ordinal_frame(test, ALL_X)
@@ -211,10 +221,7 @@ def price_ranges(train, test, fit_pos, cal_pos, pred_point) -> tuple[dict, dict]
     }
 
     # (b) CQR, Romano et al. 2019
-    q_lo = HistGradientBoostingRegressor(loss="quantile", quantile=0.05, **BOOST_PARAMS).fit(X_fit, ly_fit)
-    q_hi = HistGradientBoostingRegressor(loss="quantile", quantile=0.95, **BOOST_PARAMS).fit(X_fit, ly_fit)
-    E = conformal_quantile(np.maximum(q_lo.predict(X_cal) - ly_cal, ly_cal - q_hi.predict(X_cal)))
-    lo_log, hi_log = q_lo.predict(Xte) - E, q_hi.predict(Xte) + E
+    _, _, E, lo_log, hi_log = cqr(X_fit, ly_fit, X_cal, ly_cal, Xte, ALPHA)
     lo_b, hi_b = np.exp(lo_log), np.exp(hi_log)
     res["cqr"] = {"correction_log": E, **interval_report(y_te, lo_b, hi_b)}
 
@@ -233,7 +240,8 @@ def price_ranges(train, test, fit_pos, cal_pos, pred_point) -> tuple[dict, dict]
     log(f"split conformal half-width +{res['split_conformal']['half_width_up_pct']:.1f}%")
     log("CQR width % by band: " + ", ".join(f"{b} {res['cqr']['by_band'][b]['median_width_pct']:.1f}" for b in BAND_LABELS))
     log("point MAPE by width quartile: " + ", ".join(f"{v:.2f}" for v in res["cqr"]["point_mape_by_width_quartile"].values()))
-    ranges = {"lo": lo_b, "hi": hi_b, "lo_split": lo_a, "hi_split": hi_a}
+    ranges = {"lo": lo_b, "hi": hi_b, "lo_split": lo_a, "hi_split": hi_a,
+              "mean_model": mean_model, "cal_abs_resid": np.abs(ly_cal - mean_model.predict(X_cal)), "p_te_log": p_te}
     return res, ranges
 
 
@@ -461,6 +469,34 @@ def make_figures(out: Path, results: dict, test, ranges, pred_point) -> None:
     log("figures written")
 
 
+ALPHAS = [0.20, 0.10, 0.05]
+
+
+def alpha_sweep(train, test, fit_pos, cal_pos, ranges) -> dict:
+    """Item A: coverage and median width at nominal levels 80%, 90% and 95%.
+
+    Split conformal reuses the fit-row mean model; CQR refits the quantile
+    models at alpha/2 and 1-alpha/2 for each level."""
+    Xtr, Xte = ordinal_frame(train, ALL_X), ordinal_frame(test, ALL_X)
+    ly_tr = np.log(train["price"].to_numpy(float))
+    y_te = test["price"].to_numpy(float)
+    res = {}
+    for a in ALPHAS:
+        s = conformal_quantile(ranges["cal_abs_resid"], a)
+        lo_s, hi_s = np.exp(ranges["p_te_log"] - s), np.exp(ranges["p_te_log"] + s)
+        _, _, E, lo_log, hi_log = cqr(Xtr.iloc[fit_pos], ly_tr[fit_pos], Xtr.iloc[cal_pos], ly_tr[cal_pos], Xte, a)
+        row = {"nominal": 1 - a}
+        for name, lo, hi in (("split_conformal", lo_s, hi_s), ("cqr", np.exp(lo_log), np.exp(hi_log))):
+            r = interval_report(y_te, lo, hi)
+            row[name] = {"coverage": r["overall"]["coverage"],
+                         "median_width_pct": r["overall"]["median_width_pct"],
+                         "coverage_10k_plus": r["by_band"]["10k+"]["coverage"]}
+        res[f"alpha_{a:.2f}"] = row
+        log(f"alpha {a:.2f}: split cov {row['split_conformal']['coverage']:.3f} width {row['split_conformal']['median_width_pct']:.1f}% | "
+            f"CQR cov {row['cqr']['coverage']:.3f} width {row['cqr']['median_width_pct']:.1f}%")
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="analysis/diamonds.csv")
@@ -482,6 +518,7 @@ def main() -> None:
     results["listing_review"] = listing_review(test, ranges, pred_point)
     results["clarity_by_carat"] = clarity_by_carat(train)
     make_figures(out, results, test, ranges, pred_point)
+    results["alpha_sweep"] = alpha_sweep(train, test, fit_pos, cal_pos, ranges)
     results["runtime_seconds"] = round(time.time() - T0, 1)
 
     (out / "extension_results.json").write_text(json.dumps(results, indent=2))
